@@ -3250,6 +3250,44 @@ mod tests {
     }
 
     #[test]
+    fn lzw_strip_stops_at_its_expected_length() {
+        let compressed = weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
+            .encode(&[0x2a; 16_710])
+            .unwrap();
+        // CLEAR, 42, 43, invalid code 511, as 9-bit MSB-first codes.
+        let invalid_trailer = [0x80, 0x0a, 0x85, 0x7f, 0xf0];
+        for (compressed, expected) in [
+            (compressed.as_slice(), [42; 16_708].as_slice()),
+            (invalid_trailer.as_slice(), [42, 43].as_slice()),
+        ] {
+            let bytes = build_stripped_tiff(
+                expected.len() as u32,
+                1,
+                compressed,
+                &[(259, 3, 1, inline_short(5))],
+            );
+            let file = TiffFile::from_bytes(bytes).unwrap();
+            assert_eq!(file.read_image_bytes(0).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn lzw_strip_rejects_errors_before_its_expected_length() {
+        // One stream ends after one sample, and the other hits an invalid
+        // code after two samples. Both are too short for a three-pixel strip.
+        let early_end = [0x80, 0x0a, 0xa0, 0x20]; // CLEAR, 42, END
+        let invalid_code = [0x80, 0x0a, 0x85, 0x7f, 0xf0]; // CLEAR, 42, 43, 511
+        for compressed in [early_end.as_slice(), invalid_code.as_slice()] {
+            let bytes = build_stripped_tiff(3, 1, compressed, &[(259, 3, 1, inline_short(5))]);
+            let file = TiffFile::from_bytes(bytes).unwrap();
+            assert!(matches!(
+                file.read_image_bytes(0),
+                Err(Error::DecompressionFailed { index: 0, .. })
+            ));
+        }
+    }
+
+    #[test]
     fn reads_stripped_u8_window() {
         let data = build_multi_strip_tiff(
             4,

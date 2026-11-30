@@ -33,7 +33,10 @@ pub fn decompress(
     _jpeg_tables: Option<&[u8]>,
     decoded_len_limit: usize,
 ) -> Result<Vec<u8>> {
-    decompress_with_layout(
+    if compression == Compression::Lzw.to_code() {
+        return decompress_lzw(data, index, LzwOutput::Limit(decoded_len_limit));
+    }
+    decompress_block(
         compression,
         data,
         index,
@@ -43,7 +46,7 @@ pub fn decompress(
     )
 }
 
-pub(crate) fn decompress_with_layout(
+pub(crate) fn decompress_block(
     compression: u16,
     data: &[u8],
     index: usize,
@@ -67,7 +70,7 @@ pub(crate) fn decompress_with_layout(
         Some(Compression::Deflate | Compression::DeflateOld) => {
             decompress_deflate(data, index, decoded_len_limit)
         }
-        Some(Compression::Lzw) => decompress_lzw(data, index, decoded_len_limit),
+        Some(Compression::Lzw) => decompress_lzw(data, index, LzwOutput::Prefix(decoded_len_limit)),
         Some(Compression::PackBits) => decompress_packbits(data, index, decoded_len_limit),
         Some(Compression::Lerc) => Err(Error::UnsupportedCompression(compression)),
         #[cfg(feature = "jpeg")]
@@ -158,30 +161,40 @@ fn decompress_deflate(data: &[u8], index: usize, decoded_len_limit: usize) -> Re
     read_bounded_to_end(decoder, index, "deflate", decoded_len_limit)
 }
 
-fn decompress_lzw(data: &[u8], index: usize, decoded_len_limit: usize) -> Result<Vec<u8>> {
+enum LzwOutput {
+    Limit(usize),
+    Prefix(usize),
+}
+
+fn decompress_lzw(data: &[u8], index: usize, output: LzwOutput) -> Result<Vec<u8>> {
     use weezl::decode::Configuration;
     use weezl::{BitOrder, LzwStatus};
 
     let mut decoder = Configuration::with_tiff_size_switch(BitOrder::Msb, 8)
         .with_yield_on_full_buffer(true)
         .build();
-    let probe_limit = decoded_len_probe_limit(index, "LZW", decoded_len_limit)?;
-    let mut out = Vec::with_capacity(decoded_len_limit.min(8192));
+    const SCRATCH_BYTES: usize = 8192;
+
+    let (decoded_len, buffer_limit, mut out) = match output {
+        LzwOutput::Limit(limit) => (
+            limit,
+            decoded_len_probe_limit(index, "LZW", limit)?,
+            Vec::with_capacity(limit.min(SCRATCH_BYTES)),
+        ),
+        LzwOutput::Prefix(len) => (len, len, crate::allocate_decode_output_capacity(len, len)?),
+    };
     let mut input_offset = 0usize;
-    let mut scratch = [0u8; 8192];
+    let mut scratch = [0u8; SCRATCH_BYTES];
 
-    loop {
-        let remaining = probe_limit.saturating_sub(out.len());
-        if remaining == 0 {
-            return Err(decoded_block_too_large(index, "LZW", decoded_len_limit));
-        }
-
-        let output_len = remaining.min(scratch.len());
+    // TIFF block geometry gives an exact byte count. Like libtiff, stop
+    // there even when the LZW stream contains more data or lacks an end code.
+    while out.len() < buffer_limit {
+        let output_len = (buffer_limit - out.len()).min(scratch.len());
         let result = decoder.decode_bytes(&data[input_offset..], &mut scratch[..output_len]);
         input_offset += result.consumed_in;
         out.extend_from_slice(&scratch[..result.consumed_out]);
-        if out.len() > decoded_len_limit {
-            return Err(decoded_block_too_large(index, "LZW", decoded_len_limit));
+        if out.len() == buffer_limit {
+            break;
         }
 
         match result.status {
@@ -200,10 +213,8 @@ fn decompress_lzw(data: &[u8], index: usize, decoded_len_limit: usize) -> Result
                     });
                 }
             }
+            Ok(LzwStatus::NoProgress) if result.consumed_out == output_len => {}
             Ok(LzwStatus::NoProgress) => {
-                if result.consumed_out == output_len {
-                    continue;
-                }
                 return Err(Error::DecompressionFailed {
                     index,
                     reason: "LZW: stream ended before end marker".into(),
@@ -211,6 +222,11 @@ fn decompress_lzw(data: &[u8], index: usize, decoded_len_limit: usize) -> Result
             }
         }
     }
+
+    if out.len() > decoded_len {
+        return Err(decoded_block_too_large(index, "LZW", decoded_len));
+    }
+    Ok(out)
 }
 
 fn decompress_packbits(data: &[u8], index: usize, decoded_len_limit: usize) -> Result<Vec<u8>> {
@@ -762,7 +778,7 @@ mod tests {
     use super::decompress;
     #[cfg(feature = "jpeg")]
     use super::{decompress, merge_jpeg_stream};
-    use super::{decompress_lzw, decompress_packbits, fix_endianness_and_predict};
+    use super::{decompress_packbits, fix_endianness_and_predict};
     use crate::header::ByteOrder;
     use std::io::Write;
     use tiff_core::Compression;
@@ -836,7 +852,7 @@ mod tests {
             .encode(&payload)
             .unwrap();
 
-        let err = decompress_lzw(&compressed, 0, 127).unwrap_err();
+        let err = decompress(Compression::Lzw.to_code(), &compressed, 0, None, 127).unwrap_err();
         assert!(err.to_string().contains("block budget"));
     }
 
@@ -862,8 +878,15 @@ mod tests {
         let without_trailer = &bytes[570..570 + 1223];
         let with_trailer = &bytes[570..570 + 1227];
 
-        assert!(decompress_lzw(without_trailer, 0, 1_000_000).is_ok());
-        assert!(decompress_lzw(with_trailer, 0, 1_000_000).is_ok());
+        assert!(decompress(
+            Compression::Lzw.to_code(),
+            without_trailer,
+            0,
+            None,
+            1_000_000
+        )
+        .is_ok());
+        assert!(decompress(Compression::Lzw.to_code(), with_trailer, 0, None, 1_000_000).is_ok());
     }
 
     #[cfg(feature = "zstd")]

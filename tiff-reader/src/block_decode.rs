@@ -225,7 +225,7 @@ fn decode_block_payload(request: BlockDecodeRequest<'_>) -> Result<Vec<u8>> {
             samples_per_pixel: samples,
             ycbcr: matches!(request.context.color_model, ColorModel::YCbCr { .. }),
         });
-        let mut decoded = filters::decompress_with_layout(
+        let mut decoded = filters::decompress_block(
             request.context.compression_code,
             request.compressed,
             request.index,

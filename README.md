@@ -36,6 +36,16 @@ println!("EPSG: {:?}, bounds: {:?}", file.epsg(), file.geo_bounds());
 let raster: ndarray::ArrayD<f32> = file.read_raster()?;
 ```
 
+Use `read_window_chunks` on `GeoTiffFile` or `TiffFile` to process a large
+window one tile or strip at a time. Each chunk includes its image coordinates.
+
+```rust
+for chunk in file.read_window_chunks::<f32>(0, 0, file.height() as usize, file.width() as usize)? {
+    let chunk = chunk?;
+    println!("Chunk at ({}, {}) has {} samples", chunk.row_off, chunk.col_off, chunk.samples.len());
+}
+```
+
 Use `read_decoded_raster` / `read_decoded_window` on `GeoTiffFile` and
 `read_decoded_image` / `read_decoded_window` on `TiffFile` when you want
 palette expansion or color-space conversion (for example palette TIFF,
@@ -161,8 +171,8 @@ also bounded by explicit node and depth limits before following arbitrary
 SubIFD offsets. The reader derives encoded strip/tile read limits and
 decompressed output limits from the raster layout before reading block
 payloads. `OpenOptions::decode_output_bytes` bounds each decoded output buffer
-allocation; raise it only when intentionally decoding larger windows or full
-rasters.
+allocation. With `read_window_chunks`, the limit applies to each chunk and
+its underlying TIFF blocks.
 
 Remote COG opens use bounded connect, read, and per-request timeouts by default.
 `HttpOpenOptions` also accepts per-request headers and an optional custom

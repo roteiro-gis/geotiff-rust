@@ -102,6 +102,17 @@ pub(crate) struct GdalStructuralMetadata {
     block_trailer_repeats_last_4_bytes: bool,
 }
 
+/// Storage samples from the intersection of a window and one tile or strip.
+#[derive(Debug)]
+pub struct WindowChunk<T> {
+    /// Zero-based row in the image.
+    pub row_off: usize,
+    /// Zero-based column in the image.
+    pub col_off: usize,
+    /// Array of shape `[rows, cols]` or `[rows, cols, samples_per_pixel]`.
+    pub samples: ArrayD<T>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Window {
     pub row_off: usize,
@@ -127,6 +138,38 @@ impl Window {
 
     pub(crate) fn col_end(self) -> usize {
         self.col_off + self.cols
+    }
+
+    fn block_intersections(
+        self,
+        block_rows: usize,
+        block_cols: usize,
+    ) -> impl Iterator<Item = Self> {
+        debug_assert!(block_rows > 0 && block_cols > 0);
+        let first_row = self.row_off / block_rows;
+        let past_last_row = if self.is_empty() {
+            first_row
+        } else {
+            self.row_end().div_ceil(block_rows)
+        };
+        let block_col_range = self.col_off / block_cols..self.col_end().div_ceil(block_cols);
+
+        (first_row..past_last_row).flat_map(move |block_row| {
+            let block_top = block_row * block_rows;
+            let row_off = block_top.max(self.row_off);
+            let row_end = block_top.saturating_add(block_rows).min(self.row_end());
+            block_col_range.clone().map(move |block_col| {
+                let block_left = block_col * block_cols;
+                let col_off = block_left.max(self.col_off);
+                let col_end = block_left.saturating_add(block_cols).min(self.col_end());
+                Self {
+                    row_off,
+                    col_off,
+                    rows: row_end - row_off,
+                    cols: col_end - col_off,
+                }
+            })
+        })
     }
 
     pub(crate) fn output_len(self, layout: &RasterLayout) -> Result<usize> {
@@ -827,16 +870,69 @@ impl TiffFile {
     ) -> Result<ArrayD<T>> {
         let layout = ifd.raster_layout()?;
         let window = validate_window(&layout, row_off, col_off, rows, cols)?;
-        if !T::matches_layout(&layout) {
-            return Err(Error::TypeMismatch {
-                expected: T::type_name(),
-                actual: format!(
-                    "sample_format={} bits_per_sample={}",
-                    layout.sample_format, layout.bits_per_sample
-                ),
-            });
-        }
+        validate_sample_type::<T>(&layout)?;
+        self.decode_typed_window(ifd, &layout, window)
+    }
 
+    /// Read a storage-domain window incrementally in tile or strip order.
+    ///
+    /// The iterator yields one clipped chunk at a time, from left to right
+    /// and top to bottom. Each chunk has absolute image offsets.
+    /// An empty window yields no chunks. Window bounds and sample type are
+    /// checked up front, and errors reading a chunk are yielded by the iterator.
+    ///
+    /// The decode output budget applies to each chunk and each underlying
+    /// TIFF block. Consume each chunk before advancing to keep output memory
+    /// independent of the total window size.
+    pub fn read_window_chunks<T: TiffSample>(
+        &self,
+        ifd_index: usize,
+        row_off: usize,
+        col_off: usize,
+        rows: usize,
+        cols: usize,
+    ) -> Result<impl Iterator<Item = Result<WindowChunk<T>>> + '_> {
+        self.read_window_chunks_from_ifd(self.ifd(ifd_index)?, row_off, col_off, rows, cols)
+    }
+
+    /// Like [`Self::read_window_chunks`], using an arbitrary IFD.
+    pub fn read_window_chunks_from_ifd<'a, T: TiffSample>(
+        &'a self,
+        ifd: &'a Ifd,
+        row_off: usize,
+        col_off: usize,
+        rows: usize,
+        cols: usize,
+    ) -> Result<impl Iterator<Item = Result<WindowChunk<T>>> + 'a> {
+        let layout = ifd.raster_layout()?;
+        let window = validate_window(&layout, row_off, col_off, rows, cols)?;
+        validate_sample_type::<T>(&layout)?;
+        let (block_cols, block_rows) = if window.is_empty() {
+            (1, 1)
+        } else if ifd.is_tiled() {
+            tile::dimensions(ifd)?
+        } else {
+            (layout.width, strip::rows_per_strip(ifd)?)
+        };
+
+        Ok(window
+            .block_intersections(block_rows, block_cols)
+            .map(move |chunk| {
+                let samples = self.decode_typed_window(ifd, &layout, chunk)?;
+                Ok(WindowChunk {
+                    row_off: chunk.row_off,
+                    col_off: chunk.col_off,
+                    samples,
+                })
+            }))
+    }
+
+    fn decode_typed_window<T: TiffSample>(
+        &self,
+        ifd: &Ifd,
+        layout: &RasterLayout,
+        window: Window,
+    ) -> Result<ArrayD<T>> {
         let decoded = self.decode_window_sample_bytes(ifd, window)?;
         let values = T::decode_many(&decoded);
         let shape = if layout.samples_per_pixel == 1 {
@@ -1043,6 +1139,19 @@ fn validate_window(
         rows,
         cols,
     })
+}
+
+fn validate_sample_type<T: TiffSample>(layout: &RasterLayout) -> Result<()> {
+    if !T::matches_layout(layout) {
+        return Err(Error::TypeMismatch {
+            expected: T::type_name(),
+            actual: format!(
+                "sample_format={} bits_per_sample={}",
+                layout.sample_format, layout.bits_per_sample
+            ),
+        });
+    }
+    Ok(())
 }
 
 fn validate_band_index(layout: &RasterLayout, band_index: usize) -> Result<()> {
@@ -2343,6 +2452,15 @@ mod tests {
                 limit: 16
             }
         ));
+
+        let mut chunks = file.read_window_chunks::<u8>(0, 0, 0, 1, 1).unwrap();
+        assert!(matches!(
+            chunks.next().unwrap(),
+            Err(Error::DecodeOutputTooLarge {
+                requested: 256,
+                limit: 16
+            })
+        ));
     }
 
     #[test]
@@ -3288,6 +3406,94 @@ mod tests {
         let (values, offset) = window.into_raw_vec_and_offset();
         assert_eq!(offset, Some(0));
         assert_eq!(values, vec![6, 7, 10, 11]);
+    }
+
+    #[test]
+    fn tiled_window_chunks_are_lazy_and_fit_the_decode_budget() {
+        let data = build_tiled_tiff(
+            5,
+            3,
+            2,
+            2,
+            &[
+                &[0, 1, 5, 6],
+                &[2, 3, 7, 8],
+                &[4, 0, 9, 0],
+                &[10, 11, 0, 0],
+                &[12, 13, 0, 0],
+                &[14, 0, 0, 0],
+            ],
+        );
+        let source = Arc::new(CountingSource::new(data));
+        let file = TiffFile::from_source_with_options(
+            source.clone(),
+            OpenOptions {
+                decode_output_bytes: 4,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        source.reset_reads();
+
+        assert!(matches!(
+            file.read_window::<u8>(0, 1, 1, 2, 4),
+            Err(Error::DecodeOutputTooLarge {
+                requested: 8,
+                limit: 4
+            })
+        ));
+        let mut chunks = file.read_window_chunks::<u8>(0, 1, 1, 2, 4).unwrap();
+        assert_eq!(source.reads(), 0);
+
+        let expected: [(usize, usize, &[u8]); 6] = [
+            (1, 1, &[6]),
+            (1, 2, &[7, 8]),
+            (1, 4, &[9]),
+            (2, 1, &[11]),
+            (2, 2, &[12, 13]),
+            (2, 4, &[14]),
+        ];
+        for (index, (row_off, col_off, samples)) in expected.into_iter().enumerate() {
+            let chunk = chunks.next().unwrap().unwrap();
+            assert_eq!((chunk.row_off, chunk.col_off), (row_off, col_off));
+            assert_eq!(chunk.samples.shape(), &[1, samples.len()]);
+            assert_eq!(chunk.samples.as_slice().unwrap(), samples);
+            assert_eq!(source.reads(), index + 1);
+        }
+        assert!(chunks.next().is_none());
+
+        for (rows, cols) in [(0, 2), (2, 0)] {
+            assert!(file
+                .read_window_chunks::<u8>(0, 1, 1, rows, cols)
+                .unwrap()
+                .next()
+                .is_none());
+        }
+        assert!(matches!(
+            file.read_window_chunks::<u8>(0, 1, 1, 3, 4),
+            Err(Error::InvalidImageLayout(_))
+        ));
+        assert!(matches!(
+            file.read_window_chunks::<u16>(0, 1, 1, 2, 4),
+            Err(Error::TypeMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn stripped_window_chunks_clip_columns() {
+        let data = build_multi_strip_tiff(4, &[&[0, 1, 2, 3], &[4, 5, 6, 7]]);
+        let file = TiffFile::from_bytes(data).unwrap();
+        let ifd = file.ifd(0).unwrap();
+        let mut chunks = file
+            .read_window_chunks_from_ifd::<u8>(ifd, 0, 1, 2, 2)
+            .unwrap();
+        for (row_off, samples) in [[1, 2], [5, 6]].into_iter().enumerate() {
+            let chunk = chunks.next().unwrap().unwrap();
+            assert_eq!((chunk.row_off, chunk.col_off), (row_off, 1));
+            assert_eq!(chunk.samples.shape(), &[1, 2]);
+            assert_eq!(chunk.samples.as_slice().unwrap(), &samples);
+        }
+        assert!(chunks.next().is_none());
     }
 
     #[test]

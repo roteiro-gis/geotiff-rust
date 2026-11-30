@@ -274,6 +274,16 @@ fn copy_strip_band_window_block(
     Ok(())
 }
 
+pub(crate) fn rows_per_strip(ifd: &Ifd) -> Result<usize> {
+    let rows_per_strip = ifd.rows_per_strip();
+    if rows_per_strip == 0 {
+        return Err(Error::InvalidImageLayout(
+            "RowsPerStrip must be greater than zero".into(),
+        ));
+    }
+    Ok(rows_per_strip as usize)
+}
+
 fn collect_strip_specs_for_window(
     ifd: &Ifd,
     layout: &RasterLayout,
@@ -294,13 +304,7 @@ fn collect_strip_specs_for_window(
         )));
     }
 
-    let rows_per_strip = ifd.rows_per_strip();
-    if rows_per_strip == 0 {
-        return Err(Error::InvalidImageLayout(
-            "RowsPerStrip must be greater than zero".into(),
-        ));
-    }
-    let rows_per_strip = rows_per_strip as usize;
+    let rows_per_strip = rows_per_strip(ifd)?;
     let strips_per_plane = layout.height.div_ceil(rows_per_strip);
     let expected = match layout.planar_configuration {
         1 => strips_per_plane,

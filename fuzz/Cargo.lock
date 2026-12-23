@@ -111,11 +111,11 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "geotiff-core"
-version = "0.11.1"
+version = "0.12.0"
 
 [[package]]
 name = "geotiff-reader"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "geotiff-core",
  "ndarray",
@@ -454,14 +454,14 @@ dependencies = [
 
 [[package]]
 name = "tiff-core"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "tiff-reader"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "flate2",
  "image-webp",

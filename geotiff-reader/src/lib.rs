@@ -92,6 +92,9 @@ struct GeoImageIfd {
 #[cfg(feature = "local")]
 pub use tiff_reader::OpenOptions as GeoTiffOpenOptions;
 
+#[cfg(feature = "local")]
+pub use tiff_reader::WindowChunk;
+
 pub use geotiff_core::GeoMetadata;
 
 #[cfg(feature = "local")]
@@ -307,6 +310,24 @@ impl GeoTiffFile {
         self.tiff
             .read_window::<T>(self.base_ifd_index, row_off, col_off, rows, cols)
             .map_err(Into::into)
+    }
+
+    /// Read a base-resolution window incrementally in tile or strip order.
+    ///
+    /// Each item contains storage-domain samples clipped to the requested
+    /// window and absolute image offsets. The decode budget applies per chunk
+    /// and per underlying TIFF block.
+    pub fn read_window_chunks<T: TiffSample>(
+        &self,
+        row_off: usize,
+        col_off: usize,
+        rows: usize,
+        cols: usize,
+    ) -> Result<impl Iterator<Item = Result<WindowChunk<T>>> + '_> {
+        let chunks =
+            self.tiff
+                .read_window_chunks::<T>(self.base_ifd_index, row_off, col_off, rows, cols)?;
+        Ok(chunks.map(|chunk| chunk.map_err(Into::into)))
     }
 
     /// Decode one base-resolution storage-domain band into a typed
@@ -1912,6 +1933,17 @@ mod tests {
         let (values, offset) = window.into_raw_vec_and_offset();
         assert_eq!(offset, Some(0));
         assert_eq!(values, vec![30, 40]);
+    }
+
+    #[test]
+    fn reads_base_raster_window_chunks() {
+        let file = GeoTiffFile::from_bytes(build_simple_geotiff(false)).unwrap();
+        let mut chunks = file.read_window_chunks::<u8>(1, 0, 1, 2).unwrap();
+        let chunk = chunks.next().unwrap().unwrap();
+        assert_eq!((chunk.row_off, chunk.col_off), (1, 0));
+        assert_eq!(chunk.samples.shape(), &[1, 2]);
+        assert_eq!(chunk.samples.as_slice().unwrap(), &[30, 40]);
+        assert!(chunks.next().is_none());
     }
 
     #[test]

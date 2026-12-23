@@ -345,12 +345,7 @@ fn copy_tile_band_window_block(
     Ok(())
 }
 
-fn collect_tile_specs_for_window(
-    ifd: &Ifd,
-    layout: &RasterLayout,
-    window: Window,
-    band_index: Option<usize>,
-) -> Result<Vec<TileBlockSpec>> {
+pub(crate) fn dimensions(ifd: &Ifd) -> Result<(usize, usize)> {
     let tile_width = ifd
         .tile_width()
         .ok_or(Error::TagNotFound(crate::ifd::TAG_TILE_WIDTH))? as usize;
@@ -362,6 +357,16 @@ fn collect_tile_specs_for_window(
             "tile width and height must be greater than zero".into(),
         ));
     }
+    Ok((tile_width, tile_height))
+}
+
+fn collect_tile_specs_for_window(
+    ifd: &Ifd,
+    layout: &RasterLayout,
+    window: Window,
+    band_index: Option<usize>,
+) -> Result<Vec<TileBlockSpec>> {
+    let (tile_width, tile_height) = dimensions(ifd)?;
 
     let offsets = ifd
         .block_table(crate::ifd::TAG_TILE_OFFSETS)

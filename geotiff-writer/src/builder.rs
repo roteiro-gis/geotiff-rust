@@ -326,6 +326,9 @@ impl GeoTiffBuilder {
     ///
     /// Sparse blocks are recorded with zero offsets and byte counts and read
     /// back as zero fill. Negative float zero is treated as zero.
+    ///
+    /// GDAL reads a missing block as NoData when the file has a NoData value,
+    /// so no blocks are skipped when that value is anything other than zero.
     pub fn sparse(mut self, sparse: bool) -> Self {
         self.sparse = sparse;
         self
@@ -790,6 +793,7 @@ impl GeoTiffBuilder {
         let block_count = ib.checked_block_count()?;
         let layout = ib.data_layout();
         let fill_value = nodata_fill_or_zero::<T>(&self.nodata)?;
+        let sparse = self.sparse && fill_value == T::zero();
         let mut writer = TiffWriter::new(
             sink,
             WriteOptions {
@@ -801,7 +805,7 @@ impl GeoTiffBuilder {
 
         for block_idx in 0..block_count {
             let samples = self.extract_block_2d(&data, block_idx, layout, fill_value);
-            if self.sparse && samples.iter().all(|&value| value == T::zero()) {
+            if sparse && samples.iter().all(|&value| value == T::zero()) {
                 writer.write_block_sparse(&handle, block_idx)?;
             } else {
                 writer.write_block(&handle, block_idx, &samples)?;
@@ -836,6 +840,7 @@ impl GeoTiffBuilder {
         let block_count = ib.checked_block_count()?;
         let layout = ib.data_layout();
         let fill_value = nodata_fill_or_zero::<T>(&self.nodata)?;
+        let sparse = self.sparse && fill_value == T::zero();
         let mut writer = TiffWriter::new(
             sink,
             WriteOptions {
@@ -847,7 +852,7 @@ impl GeoTiffBuilder {
 
         for block_idx in 0..block_count {
             let samples = self.extract_block_3d(&data, block_idx, layout, fill_value);
-            if self.sparse && samples.iter().all(|&value| value == T::zero()) {
+            if sparse && samples.iter().all(|&value| value == T::zero()) {
                 writer.write_block_sparse(&handle, block_idx)?;
             } else {
                 writer.write_block(&handle, block_idx, &samples)?;

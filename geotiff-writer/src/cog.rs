@@ -1055,7 +1055,7 @@ impl CogBuilder {
             jpeg_options: self.inner.jpeg_options,
             jpeg_sampling: images[0].builder.jpeg_chroma_sampling(),
             deflate_level: self.inner.deflate_level,
-            sparse: self.inner.sparse,
+            sparse: self.inner.sparse && fill_value == T::zero(),
         };
         let grid = RawTileGrid {
             tile_width: tw,
@@ -1392,7 +1392,7 @@ impl<T: NumericSample, W: Write + Seek> CogTileWriter<T, W> {
             jpeg_options: self.jpeg_options,
             jpeg_sampling: images[0].builder.jpeg_chroma_sampling(),
             deflate_level: self.deflate_level,
-            sparse: self.cog.inner.sparse,
+            sparse: self.cog.inner.sparse && self.fill_value == T::zero(),
         };
         let grid = RawTileGrid {
             tile_width: tw,

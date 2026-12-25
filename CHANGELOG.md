@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- write all-zero blocks with `GeoTiffBuilder::sparse(true)` when the NoData value isn't zero; they were left out, and GDAL reads a missing block as NoData, so valid zeros turned into NoData
+
 ## 0.12.0 - 2026-12-22
 
 Breaking changes:

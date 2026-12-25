@@ -71,7 +71,7 @@ impl<T: NumericSample, W: Write + Seek> StreamingTileWriter<T, W> {
             bands: builder.bands,
             planar_configuration: builder.planar_configuration,
             fill_value,
-            sparse: builder.sparse,
+            sparse: builder.sparse && fill_value == T::zero(),
             written: vec![false; num_blocks],
             _phantom: PhantomData,
         })
@@ -260,10 +260,9 @@ impl<T: NumericSample, W: Write + Seek> StreamingTileWriter<T, W> {
         };
         let empty_tile = vec![self.fill_value; tw * th * spp];
 
-        let empty_is_sparse = self.sparse && self.fill_value == T::zero();
         for (i, written) in self.written.iter().enumerate() {
             if !*written {
-                if empty_is_sparse {
+                if self.sparse {
                     self.writer.write_block_sparse(&self.handle, i)?;
                 } else {
                     self.writer.write_block(&self.handle, i, &empty_tile)?;

@@ -1028,3 +1028,61 @@ fn sparse_streaming_tile_writer_skips_missing_and_zero_tiles() {
         }
     }));
 }
+
+/// GDAL reads a missing block as NoData, so a block of valid zeros must be
+/// stored when the NoData value isn't zero.
+#[test]
+fn sparse_writers_store_zero_tiles_when_nodata_is_not_zero() {
+    let mut data = Array2::<i16>::from_elem((32, 32), 7);
+    data.slice_mut(ndarray::s![..16, ..16]).fill(0);
+
+    let builder = |nodata: &str| {
+        GeoTiffBuilder::new(32, 32)
+            .tile_size(16, 16)
+            .sparse(true)
+            .nodata(nodata)
+    };
+    let cog = |nodata: &str| CogBuilder::new(builder(nodata)).no_overviews();
+    let write_all = |nodata: &str| -> Vec<Vec<u8>> {
+        let mut plain = Cursor::new(Vec::new());
+        builder(nodata)
+            .write_2d_to(&mut plain, data.view())
+            .unwrap();
+        let mut plain_3d = Cursor::new(Vec::new());
+        let data_3d = data.view().insert_axis(ndarray::Axis(2));
+        builder(nodata).write_3d_to(&mut plain_3d, data_3d).unwrap();
+        let mut whole_cog = Cursor::new(Vec::new());
+        cog(nodata)
+            .write_2d_to(&mut whole_cog, data.view())
+            .unwrap();
+
+        let mut tiles = Cursor::new(Vec::new());
+        let mut writer = builder(nodata).tile_writer::<i16, _>(&mut tiles).unwrap();
+        let mut cog_tiles = Cursor::new(Vec::new());
+        let mut cog_writer = cog(nodata).tile_writer::<i16, _>(&mut cog_tiles).unwrap();
+        for (x, y) in [(0, 0), (16, 0), (0, 16), (16, 16)] {
+            let tile = data.slice(ndarray::s![y..y + 16, x..x + 16]);
+            writer.write_tile(x, y, &tile).unwrap();
+            cog_writer.write_tile(x, y, &tile).unwrap();
+        }
+        writer.finish().unwrap();
+        cog_writer.finish().unwrap();
+
+        [plain, plain_3d, whole_cog, tiles, cog_tiles]
+            .map(Cursor::into_inner)
+            .into()
+    };
+
+    for (nodata, zero_tile_is_sparse) in [("-9999", false), ("0", true)] {
+        for (index, bytes) in write_all(nodata).into_iter().enumerate() {
+            let tiff = TiffFile::from_bytes(bytes).unwrap();
+            let offsets = tiff.ifd(0).unwrap().tile_offsets().unwrap();
+            assert_eq!(
+                offsets[0] == 0,
+                zero_tile_is_sparse,
+                "writer {index}, nodata {nodata}: {offsets:?}"
+            );
+            assert!(offsets[1..].iter().all(|&offset| offset > 0));
+        }
+    }
+}
